@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>أبو يسري - بوت الحل</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,"Segoe UI",Tahoma,sans-serif;background:#0b1020;color:#e2e8f0;padding:14px}
+  h1{margin:6px 0 0;text-align:center;font-size:30px;color:#38bdf8}
+  .sub{text-align:center;color:#94a3b8;margin-bottom:12px;font-size:14px}
+  .card{background:#121a30;border:1px solid rgba(148,163,184,.18);border-radius:14px;padding:14px;margin-bottom:12px}
+  label{display:block;margin:10px 0 4px;font-size:14px;color:#cbd5e1}
+  input[type=text],input[type=password],input[type=url]{width:100%;padding:11px;border-radius:10px;border:1px solid rgba(148,163,184,.25);background:#0b1020;color:#fff;font-size:15px}
+  input[type=file]{width:100%;color:#cbd5e1}
+  input[type=range]{width:100%}
+  .row{display:flex;gap:8px;margin-top:12px}
+  button{flex:1;padding:13px;border:0;border-radius:12px;font-size:16px;font-weight:700;color:#04101d;background:linear-gradient(135deg,#38bdf8,#0284c7)}
+  button.stop{background:#ef4444;color:#fff}
+  .bar{height:12px;background:#0b1020;border-radius:8px;overflow:hidden;margin-top:12px}
+  .bar>div{height:100%;width:0;background:linear-gradient(90deg,#38bdf8,#22c55e);transition:width .15s}
+  #stat{margin-top:6px;font-size:13px;color:#94a3b8;text-align:center}
+  #log{height:130px;overflow:auto;background:#0b1020;border-radius:10px;padding:8px;font-size:13px;line-height:1.7;margin-top:10px}
+  iframe{width:100%;height:80vh;border:2px solid rgba(148,163,184,.25);border-radius:12px;background:#0b1020}
+  small{color:#94a3b8}
+</style>
+</head>
+<body>
+<h1>أبو يسري</h1>
+<div class="sub">بوت حل المنصة تلقائيًا</div>
+
+<div class="card">
+  <label>رابط المنصة</label>
+  <input type="url" id="url" dir="ltr" value="https://ay415919-lang.github.io/gshshjsjsj-yosry/">
+
+  <label>الاسم (اختياري)</label>
+  <input type="text" id="name">
+  <label>الكود (اختياري)</label>
+  <input type="text" id="code">
+  <label>الباسورد (اختياري)</label>
+  <input type="password" id="pw">
+
+  <label>ملف الأسئلة والإجابات (txt)</label>
+  <input type="file" id="bankFile" accept=".txt,text/plain">
+
+  <label>السرعة: <span id="dv">0.15</span> ثانية بين الخطوات <small>(0 = أسرع ما يمكن)</small></label>
+  <input type="range" id="delay" min="0" max="1.5" step="0.05" value="0.15">
+
+  <div class="row">
+    <button id="go">ابدأ</button>
+    <button id="stop" class="stop">إيقاف</button>
+  </div>
+  <div class="bar"><div id="pb"></div></div>
+  <div id="stat"></div>
+  <div id="log"></div>
+</div>
+
+<iframe id="frame"></iframe>
+
+<script>
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let stopped = false;
+
+$("url").value = localStorage.getItem("ay_url") || $("url").value;
+$("url").addEventListener("change", () => localStorage.setItem("ay_url", $("url").value.trim()));
+$("delay").addEventListener("input", e => $("dv").textContent = e.target.value);
+const log = m => { const d = $("log"); d.innerHTML += m + "<br>"; d.scrollTop = d.scrollHeight; };
+
+/* ---------- نفس طريقة المنصة في قراءة ملف الأسئلة ---------- */
+function stripAnswerMarker(line){ return line.replace(/\s*←\s*الصحيح\s*$/g, "").trim(); }
+function parseQuestionsText(rawText){
+  const cleanText = rawText.replace(/\r\n/g, "\n");
+  const matches = [...cleanText.matchAll(/الفصل\s+(\d+)\s*:\s*([^\n]+)/g)];
+  if (!matches.length) return [];
+  const chapters = [];
+  for (let i = 0; i < matches.length; i++){
+    const start = matches[i].index;
+    const end = i + 1 < matches.length ? matches[i+1].index : cleanText.length;
+    const block = cleanText.slice(start, end);
+    const qRegex = /(\d+)\)\s*السؤال:\s*([\s\S]*?)(?=\n\d+\)\s*السؤال:|\n={10,}|\s*$)/g;
+    const questions = []; let qm;
+    while ((qm = qRegex.exec(block)) !== null){
+      const body = qm[2];
+      const typeMatch = body.match(/النوع:\s*([^\n]+)/);
+      const ansMatch = body.match(/الإجابة:\s*([\s\S]*)$/);
+      const isMcq = (typeMatch ? typeMatch[1].trim() : "").includes("اختيار");
+      let answer = "";
+      if (ansMatch){
+        answer = ansMatch[1].split("\n").map((l, idx) => idx === 0 ? l.trim() : l.replace(/^ {12}/, "")).join("\n").trim();
+      }
+      questions.push({ type: isMcq ? "mcq" : "code", answer });
+    }
+    chapters.push({ chapter: Number(matches[i][1]), title: matches[i][2].trim(), questions });
+  }
+  return chapters;
+}
+
+/* ---------- أدوات التحكم في المنصة ---------- */
+const visible = el => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+function setValue(el, v){
+  const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
+  const win = el.ownerDocument.defaultView;
+  const P = el.tagName === "TEXTAREA" ? win.HTMLTextAreaElement : win.HTMLInputElement;
+  Object.getOwnPropertyDescriptor(P.prototype, "value").set.call(el, v);
+  el.dispatchEvent(new win.Event("input", {bubbles:true}));
+  el.dispatchEvent(new win.Event("change", {bubbles:true}));
+}
+function fillOptional(doc, value, kws, pass){
+  if (!value) return false;
+  const inputs = [...doc.querySelectorAll("input")].filter(visible);
+  let e = pass ? inputs.find(i => i.type === "password")
+               : inputs.find(i => i.type !== "password" && kws.some(k => [i.placeholder, i.name, i.id].join(" ").toLowerCase().includes(k)));
+  if (e){ setValue(e, value); return true; }
+  return false;
+}
+function clickLoginIfAny(doc){
+  const b = [...doc.querySelectorAll("button")].filter(visible).find(x => /دخول|تسجيل|login|ابدأ|ابدا/i.test(x.innerText));
+  if (b){ b.click(); return true; } return false;
+}
+
+async function run(){
+  stopped = false; $("log").innerHTML = ""; $("pb").style.width = "0"; $("stat").textContent = "";
+  const f = $("bankFile").files[0];
+  if (!f){ log("⚠️ اختار ملف الأسئلة والإجابات الأول"); return; }
+  const text = await f.text();
+  const chapters = parseQuestionsText(text);
+  const total = chapters.reduce((s, c) => s + c.questions.length, 0);
+  if (!total){ log("❌ مقدرتش أقرأ أسئلة من الملف (لازم صيغة: الفصل N: العنوان ... N) السؤال: ...)"); return; }
+  if (chapters.every(c => c.questions.every(q => !q.answer))){ log("❌ الملف مفيهوش إجابات (سطر الإجابة:)"); return; }
+  log(`اتقرأ ${chapters.length} فصل و ${total} سؤال`);
+
+  const fr = $("frame");
+  await new Promise(r => { fr.onload = r; fr.src = $("url").value.trim(); });
+  await sleep(400);
+  let doc, win;
+  try { win = fr.contentWindow; doc = fr.contentDocument; void doc.body; }
+  catch(e){ log("❌ المتصفح مانع التحكم في المنصة لأنها على دومين مختلف. ارفع الصفحة دي على نفس حساب github.io بتاع المنصة."); return; }
+  if (!doc.getElementById("chapterList")){ log("❌ الصفحة دي مش شبه المنصة المتوقعة."); return; }
+
+  const delay = +$("delay").value * 1000;
+  const step = () => delay ? sleep(delay) : Promise.resolve();
+
+  // دخول اختياري
+  const got = [];
+  if (fillOptional(doc, $("name").value.trim(), ["اسم","name","user"])) got.push("الاسم");
+  if (fillOptional(doc, $("code").value.trim(), ["كود","code"])) got.push("الكود");
+  if (fillOptional(doc, $("pw").value.trim(), [], true)) got.push("الباسورد");
+  if (got.length){ log("تم إدخال: " + got.join("، ")); clickLoginIfAny(doc); await sleep(500); }
+  else log("مفيش خانات دخول في المنصة (أو سبتها فاضية) - كمّلت عادي");
+
+  // استيراد الأسئلة داخل المنصة
+  doc.getElementById("openImportBtn").click();
+  await sleep(150);
+  setValue(doc.getElementById("importText"), text);
+  doc.getElementById("confirmImportBtn").click();
+  await sleep(300);
+  log("اتعمل استيراد للأسئلة في المنصة");
+
+  let done = 0, wrong = 0;
+  for (let ci = 0; ci < chapters.length && !stopped; ci++){
+    const ch = chapters[ci];
+    if (!ch.questions.length) continue;
+    const chBtns = doc.querySelectorAll("#chapterList .chapter-item");
+    if (!chBtns[ci]){ log(`فصل ${ch.chapter}: مش لاقي زرار الفصل`); continue; }
+    chBtns[ci].click(); await step();
+    log(`📘 الفصل ${ch.chapter}: ${ch.title}`);
+
+    for (let qi = 0; qi < ch.questions.length && !stopped; qi++){
+      const q = ch.questions[qi];
+      if (!q.answer){ log(`سؤال ${qi+1}: مفيش إجابة في الملف`); continue; }
+
+      if (q.type === "mcq" && doc.querySelector(".option-btn")){
+        const btn = [...doc.querySelectorAll(".option-btn")].find(b => decodeURIComponent(b.dataset.opt) === q.answer)
+                 || [...doc.querySelectorAll(".option-btn")].find(b => decodeURIComponent(b.dataset.opt).trim() === q.answer.trim());
+        if (btn) btn.click(); else log(`سؤال ${qi+1}: الاختيار مش لاقيه`);
+      } else {
+        const ta = doc.getElementById("codeAnswerInput");
+        if (ta) setValue(ta, q.answer);
+      }
+      await step();
+      doc.getElementById("checkAnswerBtn").click();
+      await step();
+
+      const ok = doc.getElementById("feedbackBox").classList.contains("ok");
+      if (ok) done++; else { wrong++; log(`⚠️ سؤال ${qi+1} في الفصل ${ch.chapter} ما اتقبلش`); }
+      $("pb").style.width = ((done + wrong) / total * 100) + "%";
+      $("stat").textContent = `اتحل ${done} من ${total}`;
+
+      const next = doc.getElementById("nextQBtn");
+      if (next && !next.disabled){ next.click(); await step(); }
+    }
+  }
+  log(stopped ? "⏹ اتوقف." : `✅ خلص: ${done} صح${wrong ? " / " + wrong + " ما اتقبلش" : ""}`);
+}
+
+$("go").onclick = () => run().catch(e => log("خطأ: " + e.message));
+$("stop").onclick = () => { stopped = true; };
+</script>
+</body>
+</html>
